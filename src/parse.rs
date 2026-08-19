@@ -671,6 +671,7 @@ where
         self.parser.3.parse(input.clone())
     }
 }
+
 /// Конструктор [Alt] для четырёх парсеров
 /// (в Rust нет чего-то, вроде variadic templates из C++)
 fn alt4<
@@ -726,6 +727,7 @@ where
         self.parser.7.parse(input.clone())
     }
 }
+
 /// Конструктор [Alt] для восьми парсеров
 /// (в Rust нет чего-то, вроде variadic templates из C++)
 fn alt8<
