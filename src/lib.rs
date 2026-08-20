@@ -7,6 +7,7 @@ use std::io::Read;
 
 use parse::*;
 
+// подсказка: лучше использовать enum и match
 pub enum ReadMode {
     /// Режим чтения из логов всего подряд
     All,
@@ -19,6 +20,7 @@ pub enum ReadMode {
 pub trait MyReader: Read + Debug + 'static {}
 impl<T> MyReader for T where T: Read + Debug + 'static {}
 
+// подсказка: вместо trait-объекта можно дженерик
 /// Итератор, на выходе которого - строки распарсенной структуры данных
 #[derive(Debug)]
 struct LogIterator<R> {
@@ -48,7 +50,7 @@ where
                 continue;
             }
 
-            let (remaining, result) = LOG_LINE_PARSER.parse(line.trim().to_string()).ok()?;
+            let (remaining, result) = LOG_LINE_PARSER.parse(line.trim()).ok()?;
             return remaining.trim().is_empty().then_some(result);
         }
     }
@@ -64,21 +66,20 @@ where
             .filter(|l| request_ids.is_empty() || request_ids.contains(&l.request_id))
             .filter(|l| match mode {
                 ReadMode::All => true,
-                ReadMode::Errors => matches!(
-                    &l.kind,
-                    LogKind::System(SystemLogKind::Error(_)) | LogKind::App(AppLogKind::Error(_))
-                ),
-                ReadMode::Exchanges => matches!(
-                    &l.kind,
-                    LogKind::App(AppLogKind::Journal(
-                        AppLogJournalKind::BuyAsset(_)
-                            | AppLogJournalKind::SellAsset(_)
+                ReadMode::Errors => {
+                    matches!(&l.kind, LogKind::System(e) if matches!(**e, SystemLogKind::Error(_)))
+                        || matches!(&l.kind, LogKind::App(e) if matches!(**e, AppLogKind::Error(_)))
+                }
+                ReadMode::Exchanges => {
+                    matches!(&l.kind, LogKind::App(j) if matches!(**j, AppLogKind::Journal(
+                        AppLogJournalKind::RegisterAsset { .. }
                             | AppLogJournalKind::CreateUser { .. }
-                            | AppLogJournalKind::RegisterAsset { .. }
+                            | AppLogJournalKind::SellAsset(_)
                             | AppLogJournalKind::DepositCash(_)
+                            | AppLogJournalKind::BuyAsset(_)
                             | AppLogJournalKind::WithdrawCash(_)
-                    ))
-                ),
+                    )))
+                }
             }),
     )
 }

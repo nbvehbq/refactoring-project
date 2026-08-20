@@ -14,7 +14,7 @@
 //  -- по ошибкам
 //  -- по изменению счёта (купить/продать)
 
-use analysis::ReadMode;
+use analysis::{ReadMode, parse};
 
 // Модель данных:
 // - Пользователь (userid, имя)
@@ -54,9 +54,8 @@ fn main() {
     println!("Placeholder для экспериментов с cli");
 
     let parsing_demo =
-        r#"[UserBackets{"user_id":"Bob","backets":[Backet{"asset_id":"milk","count":3,},],},]"#
-            .to_string();
-    let announcements = analysis::parse::just_parse_anouncements(parsing_demo).unwrap();
+        r#"[UserBackets{"user_id":"Bob","backets":[Backet{"asset_id":"milk","count":3,},],},]"#;
+    let announcements = parse::just_parse::<parse::Announcements>(parsing_demo).unwrap();
     println!("demo-parsed: {:?}", announcements);
 
     let args = std::env::args().collect::<Vec<_>>();
