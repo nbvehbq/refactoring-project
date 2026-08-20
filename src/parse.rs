@@ -1438,22 +1438,15 @@ impl Parsable for LogLine {
 }
 
 /// Парсер строки логов
-pub struct LogLineParser {
-    parser: std::sync::OnceLock<<LogLine as Parsable>::Parser>,
-}
-impl LogLineParser {
-    pub fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, LogLine), ()> {
-        self.parser
-            .get_or_init(<LogLine as Parsable>::parser)
-            .parse(input)
+pub struct LogLineParser;
+
+impl Parser for LogLineParser {
+    type Dest = LogLine;
+
+    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
+        <LogLine as Parsable>::parser().parse(input)
     }
 }
-// подсказка: singleton, без которого можно обойтись
-// парсеры не страшно вытащить в pub
-/// Единожды собранный парсер логов
-pub static LOG_LINE_PARSER: LogLineParser = LogLineParser {
-    parser: std::sync::OnceLock::new(),
-};
 
 #[cfg(test)]
 mod test {

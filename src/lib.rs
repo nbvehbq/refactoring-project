@@ -7,7 +7,6 @@ use std::io::Read;
 
 use parse::*;
 
-// подсказка: лучше использовать enum и match
 pub enum ReadMode {
     /// Режим чтения из логов всего подряд
     All,
@@ -20,7 +19,6 @@ pub enum ReadMode {
 pub trait MyReader: Read + Debug + 'static {}
 impl<T> MyReader for T where T: Read + Debug + 'static {}
 
-// подсказка: вместо trait-объекта можно дженерик
 /// Итератор, на выходе которого - строки распарсенной структуры данных
 #[derive(Debug)]
 struct LogIterator<R> {
@@ -50,7 +48,7 @@ where
                 continue;
             }
 
-            let (remaining, result) = LOG_LINE_PARSER.parse(line.trim()).ok()?;
+            let (remaining, result) = LogLineParser.parse(line.trim()).ok()?;
             return remaining.trim().is_empty().then_some(result);
         }
     }
