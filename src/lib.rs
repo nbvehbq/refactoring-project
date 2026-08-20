@@ -1,6 +1,6 @@
-#![allow(dead_code)]
-
+pub mod error;
 pub mod parse;
+pub mod stdp;
 
 use std::fmt::Debug;
 use std::io::Read;

@@ -1,11 +1,12 @@
 #![allow(dead_code)]
-#![allow(clippy::result_unit_err)]
+
+use crate::{error::ParserError, stdp};
 
 /// Трейт, чтобы **реализовывать** и **требовать** метод 'распарсь и покажи,
 /// что распарсить осталось'
 pub trait Parser {
     type Dest;
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()>;
+    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ParserError>;
 }
 
 /// Вспомогательный трейт, чтобы писать собственный десериализатор
@@ -13,72 +14,6 @@ pub trait Parser {
 pub trait Parsable: Sized {
     type Parser: Parser<Dest = Self>;
     fn parser() -> Self::Parser;
-}
-
-mod stdp {
-    use std::num::{NonZeroI32, NonZeroU32};
-
-    // parsers for std types
-    use super::Parser;
-
-    /// Беззнаковые числа
-    #[derive(Debug)]
-    pub struct U32;
-    impl Parser for U32 {
-        type Dest = u32;
-        fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
-            let (remaining, is_hex) = input
-                .strip_prefix("0x")
-                .map_or((input, false), |remaining| (remaining, true));
-            let end_idx = remaining
-                .char_indices()
-                .find_map(|(idx, c)| match (is_hex, c) {
-                    (true, 'a'..='f' | '0'..='9' | 'A'..='F') => None,
-                    (false, '0'..='9') => None,
-                    _ => Some(idx),
-                })
-                .unwrap_or(remaining.len());
-            let value = u32::from_str_radix(&remaining[..end_idx], if is_hex { 16 } else { 10 })
-                .map_err(|_| ())?;
-            let value = NonZeroU32::new(value).ok_or(())?;
-
-            Ok((&remaining[end_idx..], value.get()))
-        }
-    }
-
-    /// Знаковые числа
-    #[derive(Debug)]
-    pub struct I32;
-    impl Parser for I32 {
-        type Dest = i32;
-        fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
-            let end_idx = input
-                .char_indices()
-                .skip(1)
-                .find_map(|(idx, c)| (!c.is_ascii_digit()).then_some(idx))
-                .unwrap_or(input.len());
-            let value = input[..end_idx].parse().map_err(|_| ())?;
-            let value = NonZeroI32::new(value).ok_or(())?;
-
-            Ok((&input[end_idx..], value.get()))
-        }
-    }
-
-    /// Шестнадцатеричные байты (пригодится при парсинге блобов)
-    #[derive(Debug, Clone)]
-    pub struct Byte;
-    impl Parser for Byte {
-        type Dest = u8;
-        fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
-            let (to_parse, remaining) = input.split_at_checked(2).ok_or(())?;
-            if !to_parse.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Err(());
-            }
-            let value = u8::from_str_radix(to_parse, 16).map_err(|_| ())?;
-
-            Ok((remaining, value))
-        }
-    }
 }
 
 /// Обернуть строку в кавычки, экранировав кавычки, которые в строке уже есть
@@ -94,10 +29,10 @@ fn quote(input: &str) -> String {
 
 /// Распарсить строку, которую ранее [обернули в кавычки](quote)
 // `"abc\"def\\ghi"nice` -> (`abcd"def\ghi`, `nice`)
-fn do_unquote(input: &str) -> Result<(&str, String), ()> {
+fn do_unquote(input: &str) -> Result<(&str, String), ParserError> {
     let mut result = String::new();
     let mut escaped_now = false;
-    let mut chars = input.strip_prefix("\"").ok_or(())?.chars();
+    let mut chars = input.strip_prefix("\"").ok_or(ParserError::EOL)?.chars();
     while let Some(c) = chars.next() {
         match (c, escaped_now) {
             ('"' | '\\', true) => {
@@ -112,16 +47,16 @@ fn do_unquote(input: &str) -> Result<(&str, String), ()> {
             }
         }
     }
-    Err(()) // строка кончилась, не закрыв кавычку
+    Err(ParserError::EOL) // строка кончилась, не закрыв кавычку
 }
 
 /// Распарсить строку, обёрную в кавычки
 /// (сокращённая версия [do_unquote], в которой вложенные кавычки не предусмотрены)
-fn do_unquote_non_escaped(input: &str) -> Result<(&str, &str), ()> {
-    let input = input.strip_prefix("\"").ok_or(())?;
-    let quote_byteidx = input.find('"').ok_or(())?;
+fn do_unquote_non_escaped(input: &str) -> Result<(&str, &str), ParserError> {
+    let input = input.strip_prefix("\"").ok_or(ParserError::EOL)?;
+    let quote_byteidx = input.find('"').ok_or(ParserError::EOL)?;
     if 0 == quote_byteidx || Some("\\") == input.get(quote_byteidx - 1..quote_byteidx) {
-        return Err(());
+        return Err(ParserError::EOL);
     }
     Ok((&input[1 + quote_byteidx..], &input[..quote_byteidx]))
 }
@@ -131,7 +66,7 @@ fn do_unquote_non_escaped(input: &str) -> Result<(&str, &str), ()> {
 pub struct Unquote;
 impl Parser for Unquote {
     type Dest = String;
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
+    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ParserError> {
         do_unquote(input)
     }
 }
@@ -146,7 +81,7 @@ fn unquote() -> Unquote {
 struct AsIs;
 impl Parser for AsIs {
     type Dest = String;
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
+    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ParserError> {
         Ok((&input[input.len()..], input.to_string()))
     }
 }
@@ -159,8 +94,8 @@ pub struct Tag {
 }
 impl Parser for Tag {
     type Dest = ();
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
-        Ok((input.strip_prefix(self.tag).ok_or(())?, ()))
+    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ParserError> {
+        Ok((input.strip_prefix(self.tag).ok_or(ParserError::EOL)?, ()))
     }
 }
 
@@ -174,10 +109,10 @@ fn tag(tag: &'static str) -> Tag {
 struct QuotedTag(Tag);
 impl Parser for QuotedTag {
     type Dest = ();
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
+    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ParserError> {
         let (remaining, candidate) = do_unquote_non_escaped(input)?;
         if !self.0.parse(candidate)?.0.is_empty() {
-            return Err(());
+            return Err(ParserError::EOL);
         }
         Ok((remaining, ()))
     }
@@ -195,7 +130,7 @@ pub struct StripWhitespace<T> {
 }
 impl<T: Parser> Parser for StripWhitespace<T> {
     type Dest = T::Dest;
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
+    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ParserError> {
         self.parser
             .parse(input.trim_start())
             .map(|(remaining, parsed)| (remaining.trim_start(), parsed))
@@ -227,7 +162,7 @@ where
     Suffix: Parser,
 {
     type Dest = T::Dest;
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
+    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ParserError> {
         let (remaining, _) = self.prefix_to_ignore.parse(input)?;
         let (remaining, result) = self.dest_parser.parse(remaining)?;
         self.suffix_to_ignore
@@ -263,7 +198,7 @@ pub struct Map<T, M> {
 }
 impl<T: Parser, Dest: Sized, M: Fn(T::Dest) -> Dest> Parser for Map<T, M> {
     type Dest = Dest;
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
+    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ParserError> {
         self.parser
             .parse(input)
             .map(|(remaining, pre_result)| (remaining, (self.map)(pre_result)))
@@ -288,7 +223,7 @@ where
     T: Parser,
 {
     type Dest = T::Dest;
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
+    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ParserError> {
         let (remaining, _) = self.prefix_to_ignore.parse(input)?;
         self.dest_parser.parse(remaining)
     }
@@ -312,80 +247,43 @@ where
 pub struct All<T> {
     parser: T,
 }
-impl<A0, A1> Parser for All<(A0, A1)>
-where
-    A0: Parser,
-    A1: Parser,
-{
-    type Dest = (A0::Dest, A1::Dest);
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
-        let (remaining, a0) = self.parser.0.parse(input)?;
-        self.parser
-            .1
-            .parse(remaining)
-            .map(|(remaining, a1)| (remaining, (a0, a1)))
-    }
+
+macro_rules! impl_all_trait {
+    (
+        $(
+            ( $($T:ident, $idx:tt),+ )
+        );* $(;)?
+    ) => {
+        $(
+            impl<$($T),+> Parser for All<($($T,)+)>
+            where
+                $($T: Parser),+
+            {
+                type Dest = ($($T::Dest,)+);
+
+                #[allow(non_snake_case)]
+                fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ParserError> {
+                    let remaining = input;
+                    $(
+                        let (remaining, $T) = self.parser.$idx.parse(remaining)?;
+                    )+
+                    Ok((remaining, ($($T,)+)))
+                }
+            }
+        )*
+    };
 }
 
-/// Конструктор [All] для двух парсеров
-/// (в Rust нет чего-то, вроде variadic templates из C++)
-fn all2<A0: Parser, A1: Parser>(a0: A0, a1: A1) -> All<(A0, A1)> {
-    All { parser: (a0, a1) }
-}
-impl<A0, A1, A2> Parser for All<(A0, A1, A2)>
-where
-    A0: Parser,
-    A1: Parser,
-    A2: Parser,
-{
-    type Dest = (A0::Dest, A1::Dest, A2::Dest);
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
-        let (remaining, a0) = self.parser.0.parse(input)?;
-        let (remaining, a1) = self.parser.1.parse(remaining)?;
-        self.parser
-            .2
-            .parse(remaining)
-            .map(|(remaining, a2)| (remaining, (a0, a1, a2)))
-    }
-}
+impl_all_trait!(
+    (A0, 0, A1, 1);
+    // (A0, 0, A1, 1, A2, 2);
+    // (A0, 0, A1, 1, A2, 2, A3, 3);
+);
 
-/// Конструктор [All] для трёх парсеров
-/// (в Rust нет чего-то, вроде variadic templates из C++)
-fn all3<A0: Parser, A1: Parser, A2: Parser>(a0: A0, a1: A1, a2: A2) -> All<(A0, A1, A2)> {
-    All {
-        parser: (a0, a1, a2),
-    }
-}
-impl<A0, A1, A2, A3> Parser for All<(A0, A1, A2, A3)>
-where
-    A0: Parser,
-    A1: Parser,
-    A2: Parser,
-    A3: Parser,
-{
-    type Dest = (A0::Dest, A1::Dest, A2::Dest, A3::Dest);
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
-        let (remaining, a0) = self.parser.0.parse(input)?;
-        let (remaining, a1) = self.parser.1.parse(remaining)?;
-        let (remaining, a2) = self.parser.2.parse(remaining)?;
-        self.parser
-            .3
-            .parse(remaining)
-            .map(|(remaining, a3)| (remaining, (a0, a1, a2, a3)))
-    }
-}
-
-/// Конструктор [All] для четырёх парсеров
-/// (в Rust нет чего-то, вроде variadic templates из C++)
-fn all4<A0: Parser, A1: Parser, A2: Parser, A3: Parser>(
-    a0: A0,
-    a1: A1,
-    a2: A2,
-    a3: A3,
-) -> All<(A0, A1, A2, A3)> {
-    All {
-        parser: (a0, a1, a2, a3),
-    }
+macro_rules! all {
+    ( $($parser:expr),+ $(,)? ) => {
+        All { parser: ($($parser,)+) }
+    };
 }
 
 type KeyValueParser<T> = Delimited<
@@ -406,7 +304,7 @@ where
     T: Parser,
 {
     type Dest = T::Dest;
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
+    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ParserError> {
         self.parser.parse(input)
     }
 }
@@ -415,7 +313,7 @@ where
 fn key_value<T: Parser>(key: &'static str, value_parser: T) -> KeyValue<T> {
     KeyValue {
         parser: delimited(
-            all2(
+            all!(
                 strip_whitespace(quoted_tag(key)),
                 strip_whitespace(tag(":")),
             ),
@@ -439,14 +337,14 @@ where
     A1: Parser,
 {
     type Dest = (A0::Dest, A1::Dest);
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
+    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ParserError> {
         match self.parsers.0.parse(input) {
             Ok((remaining, a0)) => self
                 .parsers
                 .1
                 .parse(remaining)
                 .map(|(remaining, a1)| (remaining, (a0, a1))),
-            Err(()) => self.parsers.1.parse(input).and_then(|(remaining, a1)| {
+            _ => self.parsers.1.parse(input).and_then(|(remaining, a1)| {
                 self.parsers
                     .0
                     .parse(remaining)
@@ -468,7 +366,7 @@ where
     A2: Parser,
 {
     type Dest = (A0::Dest, A1::Dest, A2::Dest);
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
+    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ParserError> {
         match self.parsers.0.parse(input) {
             Ok((remaining, a0)) => match self.parsers.1.parse(remaining) {
                 Ok((remaining, a1)) => self
@@ -476,35 +374,35 @@ where
                     .2
                     .parse(remaining)
                     .map(|(remaining, a2)| (remaining, (a0, a1, a2))),
-                Err(()) => self.parsers.2.parse(remaining).and_then(|(remaining, a2)| {
+                _ => self.parsers.2.parse(remaining).and_then(|(remaining, a2)| {
                     self.parsers
                         .1
                         .parse(remaining)
                         .map(|(remaining, a1)| (remaining, (a0, a1, a2)))
                 }),
             },
-            Err(()) => match self.parsers.1.parse(input) {
+            _ => match self.parsers.1.parse(input) {
                 Ok((remaining, a1)) => match self.parsers.0.parse(remaining) {
                     Ok((remaining, a0)) => self
                         .parsers
                         .2
                         .parse(remaining)
                         .map(|(remaining, a2)| (remaining, (a0, a1, a2))),
-                    Err(()) => self.parsers.2.parse(remaining).and_then(|(remaining, a2)| {
+                    _ => self.parsers.2.parse(remaining).and_then(|(remaining, a2)| {
                         self.parsers
                             .0
                             .parse(remaining)
                             .map(|(remaining, a0)| (remaining, (a0, a1, a2)))
                     }),
                 },
-                Err(()) => self.parsers.2.parse(input).and_then(|(remaining, a2)| {
+                _ => self.parsers.2.parse(input).and_then(|(remaining, a2)| {
                     match self.parsers.0.parse(remaining) {
                         Ok((remaining, a0)) => self
                             .parsers
                             .1
                             .parse(remaining)
                             .map(|(remaining, a1)| (remaining, (a0, a1, a2))),
-                        Err(()) => self.parsers.1.parse(remaining).and_then(|(remaining, a1)| {
+                        _ => self.parsers.1.parse(remaining).and_then(|(remaining, a1)| {
                             self.parsers
                                 .0
                                 .parse(remaining)
@@ -539,8 +437,12 @@ pub struct List<T> {
 }
 impl<T: Parser> Parser for List<T> {
     type Dest = Vec<T::Dest>;
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
-        let mut remaining = input.trim_start().strip_prefix('[').ok_or(())?.trim_start();
+    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ParserError> {
+        let mut remaining = input
+            .trim_start()
+            .strip_prefix('[')
+            .ok_or(ParserError::EOL)?
+            .trim_start();
         let mut result = Vec::new();
         while !remaining.is_empty() {
             match remaining.strip_prefix(']') {
@@ -550,14 +452,14 @@ impl<T: Parser> Parser for List<T> {
                     let new_remaining = new_remaining
                         .trim_start()
                         .strip_prefix(',')
-                        .ok_or(())?
+                        .ok_or(ParserError::EOL)?
                         .trim_start();
                     result.push(item);
                     remaining = new_remaining;
                 }
             }
         }
-        Err(()) // строка кончилась, не закрыв скобку
+        Err(ParserError::EOL) // строка кончилась, не закрыв скобку
     }
 }
 
@@ -573,157 +475,38 @@ fn list<T: Parser>(parser: T) -> List<T> {
 pub struct Alt<T> {
     parser: T,
 }
-impl<A0, A1, Dest> Parser for Alt<(A0, A1)>
-where
-    A0: Parser<Dest = Dest>,
-    A1: Parser<Dest = Dest>,
-{
-    type Dest = Dest;
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
-        if let Ok(ok) = self.parser.0.parse(input) {
-            return Ok(ok);
+
+macro_rules! impl_alt_tuple {
+    ( $($idx:tt : $ty:ident),+ ) => {
+        impl<$($ty),+, Dest> Parser for Alt<($($ty),+)>
+        where
+            $($ty: Parser<Dest = Dest>),+
+        {
+            type Dest = Dest;
+
+            fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ParserError> {
+                $(
+                    if let Ok(ok) = self.parser.$idx.parse(input) {
+                        return Ok(ok);
+                    }
+                )+
+                Err(ParserError::EOL)
+            }
         }
-        self.parser.1.parse(input)
-    }
+    };
 }
 
-/// Конструктор [Alt] для двух парсеров
-/// (в Rust нет чего-то, вроде variadic templates из C++)
-fn alt2<Dest, A0: Parser<Dest = Dest>, A1: Parser<Dest = Dest>>(a0: A0, a1: A1) -> Alt<(A0, A1)> {
-    Alt { parser: (a0, a1) }
-}
-impl<A0, A1, A2, Dest> Parser for Alt<(A0, A1, A2)>
-where
-    A0: Parser<Dest = Dest>,
-    A1: Parser<Dest = Dest>,
-    A2: Parser<Dest = Dest>,
-{
-    type Dest = Dest;
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
-        // match вместо тут не подойдёт - нужно лениво
-        if let Ok(ok) = self.parser.0.parse(input) {
-            return Ok(ok);
-        }
-        if let Ok(ok) = self.parser.1.parse(input) {
-            return Ok(ok);
-        }
-        self.parser.2.parse(input)
-    }
-}
-/// Конструктор [Alt] для трёх парсеров
-/// (в Rust нет чего-то, вроде variadic templates из C++)
-fn alt3<Dest, A0: Parser<Dest = Dest>, A1: Parser<Dest = Dest>, A2: Parser<Dest = Dest>>(
-    a0: A0,
-    a1: A1,
-    a2: A2,
-) -> Alt<(A0, A1, A2)> {
-    Alt {
-        parser: (a0, a1, a2),
-    }
-}
-impl<A0, A1, A2, A3, Dest> Parser for Alt<(A0, A1, A2, A3)>
-where
-    A0: Parser<Dest = Dest>,
-    A1: Parser<Dest = Dest>,
-    A2: Parser<Dest = Dest>,
-    A3: Parser<Dest = Dest>,
-{
-    type Dest = Dest;
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
-        if let Ok(ok) = self.parser.0.parse(input) {
-            return Ok(ok);
-        }
-        if let Ok(ok) = self.parser.1.parse(input) {
-            return Ok(ok);
-        }
-        if let Ok(ok) = self.parser.2.parse(input) {
-            return Ok(ok);
-        }
-        self.parser.3.parse(input)
-    }
-}
+impl_alt_tuple!(0: A0, 1: A1);
+impl_alt_tuple!(0: A0, 1: A1, 2: A2);
+impl_alt_tuple!(0: A0, 1: A1, 2: A2, 3: A3);
+impl_alt_tuple!(0: A0, 1: A1, 2: A2, 3: A3, 4: A4, 5: A5, 6: A6, 7: A7);
 
-/// Конструктор [Alt] для четырёх парсеров
-/// (в Rust нет чего-то, вроде variadic templates из C++)
-fn alt4<
-    Dest,
-    A0: Parser<Dest = Dest>,
-    A1: Parser<Dest = Dest>,
-    A2: Parser<Dest = Dest>,
-    A3: Parser<Dest = Dest>,
->(
-    a0: A0,
-    a1: A1,
-    a2: A2,
-    a3: A3,
-) -> Alt<(A0, A1, A2, A3)> {
-    Alt {
-        parser: (a0, a1, a2, a3),
-    }
-}
-impl<A0, A1, A2, A3, A4, A5, A6, A7, Dest> Parser for Alt<(A0, A1, A2, A3, A4, A5, A6, A7)>
-where
-    A0: Parser<Dest = Dest>,
-    A1: Parser<Dest = Dest>,
-    A2: Parser<Dest = Dest>,
-    A3: Parser<Dest = Dest>,
-    A4: Parser<Dest = Dest>,
-    A5: Parser<Dest = Dest>,
-    A6: Parser<Dest = Dest>,
-    A7: Parser<Dest = Dest>,
-{
-    type Dest = Dest;
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
-        if let Ok(ok) = self.parser.0.parse(input) {
-            return Ok(ok);
-        }
-        if let Ok(ok) = self.parser.1.parse(input) {
-            return Ok(ok);
-        }
-        if let Ok(ok) = self.parser.2.parse(input) {
-            return Ok(ok);
-        }
-        if let Ok(ok) = self.parser.3.parse(input) {
-            return Ok(ok);
-        }
-        if let Ok(ok) = self.parser.4.parse(input) {
-            return Ok(ok);
-        }
-        if let Ok(ok) = self.parser.5.parse(input) {
-            return Ok(ok);
-        }
-        if let Ok(ok) = self.parser.6.parse(input) {
-            return Ok(ok);
-        }
-        self.parser.7.parse(input)
-    }
-}
-
-/// Конструктор [Alt] для восьми парсеров
-/// (в Rust нет чего-то, вроде variadic templates из C++)
-fn alt8<
-    Dest,
-    A0: Parser<Dest = Dest>,
-    A1: Parser<Dest = Dest>,
-    A2: Parser<Dest = Dest>,
-    A3: Parser<Dest = Dest>,
-    A4: Parser<Dest = Dest>,
-    A5: Parser<Dest = Dest>,
-    A6: Parser<Dest = Dest>,
-    A7: Parser<Dest = Dest>,
->(
-    a0: A0,
-    a1: A1,
-    a2: A2,
-    a3: A3,
-    a4: A4,
-    a5: A5,
-    a6: A6,
-    a7: A7,
-) -> Alt<(A0, A1, A2, A3, A4, A5, A6, A7)> {
-    Alt {
-        parser: (a0, a1, a2, a3, a4, a5, a6, a7),
-    }
+// Единый макрос-конструктор вместо функций alt2, alt3, alt4, alt8
+#[macro_export]
+macro_rules! alt {
+    ( $($parser:expr),+ $(,)? ) => {
+        Alt { parser: ($($parser),+) }
+    };
 }
 
 /// Комбинатор для применения дочернего парсера N раз
@@ -734,7 +517,7 @@ pub struct Take<T> {
 }
 impl<T: Parser> Parser for Take<T> {
     type Dest = Vec<T::Dest>;
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
+    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ParserError> {
         let mut remaining = input;
         let mut result = Vec::new();
         for _ in 0..self.count {
@@ -787,7 +570,7 @@ impl Parsable for Status {
         fn to_err(error: String) -> Status {
             Status::Err(error)
         }
-        alt2(
+        alt!(
             map(tag("Ok"), to_ok),
             map(delimited(tag("Err("), unquote(), tag(")")), to_err),
         )
@@ -814,7 +597,7 @@ impl Parsable for AssetDsc {
         // комбинаторы парсеров - это круто
         map(
             delimited(
-                all2(
+                all!(
                     strip_whitespace(tag("AssetDsc")),
                     strip_whitespace(tag("{")),
                 ),
@@ -843,7 +626,7 @@ impl Parsable for Backet {
     fn parser() -> Self::Parser {
         map(
             delimited(
-                all2(strip_whitespace(tag("Backet")), strip_whitespace(tag("{"))),
+                all!(strip_whitespace(tag("Backet")), strip_whitespace(tag("{"))),
                 permutation2(
                     key_value("asset_id", unquote()),
                     key_value("count", stdp::U32),
@@ -872,7 +655,7 @@ impl Parsable for UserCash {
     fn parser() -> Self::Parser {
         map(
             delimited(
-                all2(
+                all!(
                     strip_whitespace(tag("UserCash")),
                     strip_whitespace(tag("{")),
                 ),
@@ -904,7 +687,7 @@ impl Parsable for UserBacket {
     fn parser() -> Self::Parser {
         map(
             delimited(
-                all2(
+                all!(
                     strip_whitespace(tag("UserBacket")),
                     strip_whitespace(tag("{")),
                 ),
@@ -939,7 +722,7 @@ impl Parsable for UserBackets {
     fn parser() -> Self::Parser {
         map(
             delimited(
-                all2(
+                all!(
                     strip_whitespace(tag("UserBackets")),
                     strip_whitespace(tag("{")),
                 ),
@@ -968,7 +751,7 @@ impl Parsable for Announcements {
 
 // просто обёртки
 /// Обёртка для парсинга [AssetDsc]
-pub fn just_parse<T>(input: &str) -> Result<(&str, T), ()>
+pub fn just_parse<T>(input: &str) -> Result<(&str, T), ParserError>
 where
     T: Parsable,
 {
@@ -1061,7 +844,7 @@ impl Parsable for SystemLogErrorKind {
     fn parser() -> Self::Parser {
         preceded(
             tag("Error"),
-            alt2(
+            alt!(
                 map(
                     preceded(
                         strip_whitespace(tag("NetworkError")),
@@ -1097,7 +880,7 @@ impl Parsable for SystemLogTraceKind {
     fn parser() -> Self::Parser {
         preceded(
             tag("Trace"),
-            alt2(
+            alt!(
                 map(
                     preceded(
                         strip_whitespace(tag("SendRequest")),
@@ -1135,7 +918,7 @@ impl Parsable for SystemLogKind {
     fn parser() -> Self::Parser {
         strip_whitespace(preceded(
             tag("System::"),
-            alt2(
+            alt!(
                 map(SystemLogTraceKind::parser(), |trace| {
                     SystemLogKind::Trace(trace)
                 }),
@@ -1163,7 +946,7 @@ impl Parsable for AppLogErrorKind {
     fn parser() -> Self::Parser {
         preceded(
             tag("Error"),
-            alt2(
+            alt!(
                 map(
                     preceded(strip_whitespace(tag("LackOf")), strip_whitespace(unquote())),
                     AppLogErrorKind::LackOf,
@@ -1207,7 +990,7 @@ impl Parsable for AppLogTraceKind {
     fn parser() -> Self::Parser {
         preceded(
             tag("Trace"),
-            alt4(
+            alt!(
                 map(
                     preceded(
                         strip_whitespace(tag("Connect")),
@@ -1294,7 +1077,7 @@ impl Parsable for AppLogJournalKind {
     fn parser() -> Self::Parser {
         preceded(
             tag("Journal"),
-            alt8(
+            alt!(
                 map(
                     preceded(
                         strip_whitespace(tag("CreateUser")),
@@ -1386,7 +1169,7 @@ impl Parsable for AppLogKind {
     fn parser() -> Self::Parser {
         strip_whitespace(preceded(
             tag("App::"),
-            alt3(
+            alt!(
                 map(AppLogErrorKind::parser(), AppLogKind::Error),
                 map(AppLogTraceKind::parser(), AppLogKind::Trace),
                 map(AppLogJournalKind::parser(), |journal| {
@@ -1404,7 +1187,7 @@ impl Parsable for LogKind {
         )>,
     >;
     fn parser() -> Self::Parser {
-        strip_whitespace(alt2(
+        strip_whitespace(alt!(
             map(SystemLogKind::parser(), |sys| {
                 LogKind::System(Box::new(sys))
             }),
@@ -1428,7 +1211,7 @@ impl Parsable for LogLine {
     >;
     fn parser() -> Self::Parser {
         map(
-            all2(
+            all!(
                 LogKind::parser(),
                 strip_whitespace(preceded(tag("requestid="), stdp::U32)),
             ),
@@ -1443,7 +1226,7 @@ pub struct LogLineParser;
 impl Parser for LogLineParser {
     type Dest = LogLine;
 
-    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
+    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ParserError> {
         <LogLine as Parsable>::parser().parse(input)
     }
 }
@@ -1456,21 +1239,21 @@ mod test {
     fn test_u32() {
         assert_eq!(stdp::U32.parse("411"), Ok(("", 411)));
         assert_eq!(stdp::U32.parse("411ab"), Ok(("ab", 411)));
-        assert_eq!(stdp::U32.parse(""), Err(()));
-        assert_eq!(stdp::U32.parse("-3"), Err(()));
+        assert_eq!(stdp::U32.parse(""), Err(ParserError::EOL));
+        assert_eq!(stdp::U32.parse("-3"), Err(ParserError::EOL));
         assert_eq!(stdp::U32.parse("0x03"), Ok(("", 0x3)));
         assert_eq!(stdp::U32.parse("0x03abg"), Ok(("g", 0x3ab)));
-        assert_eq!(stdp::U32.parse("0x"), Err(()));
+        assert_eq!(stdp::U32.parse("0x"), Err(ParserError::EOL));
     }
 
     #[test]
     fn test_i32() {
         assert_eq!(stdp::I32.parse("411"), Ok(("", 411)));
         assert_eq!(stdp::I32.parse("411ab"), Ok(("ab", 411)));
-        assert_eq!(stdp::I32.parse(""), Err(()));
+        assert_eq!(stdp::I32.parse(""), Err(ParserError::EOL));
         assert_eq!(stdp::I32.parse("-3"), Ok(("", -3)));
-        assert_eq!(stdp::I32.parse("0x03"), Err(()));
-        assert_eq!(stdp::I32.parse("-"), Err(()));
+        assert_eq!(stdp::I32.parse("0x03"), Err(ParserError::EOL));
+        assert_eq!(stdp::I32.parse("-"), Err(ParserError::EOL));
     }
 
     #[test]
@@ -1482,15 +1265,15 @@ mod test {
     #[test]
     fn test_do_unquote_non_escaped() {
         assert_eq!(do_unquote_non_escaped(r#""411""#), Ok(("", "411")));
-        assert_eq!(do_unquote_non_escaped(r#" "411""#), Err(()));
-        assert_eq!(do_unquote_non_escaped(r#"411"#), Err(()));
+        assert_eq!(do_unquote_non_escaped(r#" "411""#), Err(ParserError::EOL));
+        assert_eq!(do_unquote_non_escaped(r#"411"#), Err(ParserError::EOL));
     }
 
     #[test]
     fn test_unquote() {
         assert_eq!(Unquote.parse(r#""411""#), Ok(("", "411".into())));
-        assert_eq!(Unquote.parse(r#" "411""#), Err(()));
-        assert_eq!(Unquote.parse(r#"411"#), Err(()));
+        assert_eq!(Unquote.parse(r#" "411""#), Err(ParserError::EOL));
+        assert_eq!(Unquote.parse(r#"411"#), Err(ParserError::EOL));
 
         assert_eq!(Unquote.parse(r#""ni\\c\"e""#), Ok(("", r#"ni\c"e"#.into())));
     }
@@ -1498,7 +1281,7 @@ mod test {
     #[test]
     fn test_tag() {
         assert_eq!(tag("key=").parse("key=value"), Ok(("value", ())));
-        assert_eq!(tag("key=").parse("key:value"), Err(()));
+        assert_eq!(tag("key=").parse("key:value"), Err(ParserError::EOL));
     }
 
     #[test]
@@ -1507,8 +1290,14 @@ mod test {
             quoted_tag("key").parse(r#""key"=value"#),
             Ok(("=value", ()))
         );
-        assert_eq!(quoted_tag("key").parse(r#""key:"value"#), Err(()));
-        assert_eq!(quoted_tag("key").parse(r#"key=value"#), Err(()));
+        assert_eq!(
+            quoted_tag("key").parse(r#""key:"value"#),
+            Err(ParserError::EOL)
+        );
+        assert_eq!(
+            quoted_tag("key").parse(r#"key=value"#),
+            Err(ParserError::EOL)
+        );
     }
 
     #[test]
@@ -1536,11 +1325,11 @@ mod test {
         );
         assert_eq!(
             delimited(tag("["), stdp::U32, tag("]")).parse("0x32]"),
-            Err(())
+            Err(ParserError::EOL)
         );
         assert_eq!(
             delimited(tag("["), stdp::U32, tag("]")).parse("[0x32"),
-            Err(())
+            Err(ParserError::EOL)
         );
     }
 
@@ -1550,8 +1339,14 @@ mod test {
             key_value("key", stdp::U32).parse(r#""key":32,"#),
             Ok(("", 32))
         );
-        assert_eq!(key_value("key", stdp::U32).parse(r#"key:32,"#), Err(()));
-        assert_eq!(key_value("key", stdp::U32).parse(r#""key":32"#), Err(()));
+        assert_eq!(
+            key_value("key", stdp::U32).parse(r#"key:32,"#),
+            Err(ParserError::EOL)
+        );
+        assert_eq!(
+            key_value("key", stdp::U32).parse(r#""key":32"#),
+            Err(ParserError::EOL)
+        );
         assert_eq!(
             key_value("key", stdp::U32).parse(r#" "key" : 32 , nice"#),
             Ok(("nice", 32))
@@ -1568,7 +1363,7 @@ mod test {
             list(stdp::U32).parse(" [ 1 , 2 , 3 , 4 , ] nice"),
             Ok(("nice", vec![1, 2, 3, 4,]))
         );
-        assert_eq!(list(stdp::U32).parse("1,2,3,4,"), Err(()));
+        assert_eq!(list(stdp::U32).parse("1,2,3,4,"), Err(ParserError::EOL));
         assert_eq!(list(stdp::U32).parse("[]"), Ok(("", vec![])));
     }
 
@@ -1583,7 +1378,7 @@ mod test {
     #[test]
     fn test_asset_dsc() {
         assert_eq!(
-            all2(
+            all!(
                 strip_whitespace(tag("AssetDsc")),
                 strip_whitespace(tag("{"))
             )

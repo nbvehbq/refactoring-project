@@ -14,8 +14,6 @@
 //  -- по ошибкам
 //  -- по изменению счёта (купить/продать)
 
-use analysis::{ReadMode, parse};
-
 // Модель данных:
 // - Пользователь (userid, имя)
 // - Вещи
@@ -50,24 +48,33 @@ use analysis::{ReadMode, parse};
 //  -- Error
 //   --- нет сети
 //   --- отказано в доступе
-fn main() {
+
+use analysis::{
+    ReadMode,
+    parse::{Announcements, just_parse},
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Placeholder для экспериментов с cli");
 
     let parsing_demo =
         r#"[UserBackets{"user_id":"Bob","backets":[Backet{"asset_id":"milk","count":3,},],},]"#;
-    let announcements = parse::just_parse::<parse::Announcements>(parsing_demo).unwrap();
+    let announcements = just_parse::<Announcements>(parsing_demo)?;
     println!("demo-parsed: {:?}", announcements);
 
-    let args = std::env::args().collect::<Vec<_>>();
-    let filename = args[1].clone();
+    let mut args = std::env::args();
+    let _exe = args.next();
+    let filename = args.next().unwrap_or("example.log".into());
     println!(
         "Trying opening file '{}' from directory '{}'",
         filename,
         std::env::current_dir().unwrap().to_string_lossy()
     );
-    let file = std::fs::File::open(filename).unwrap();
+    let file = std::fs::File::open(filename)?;
 
     let logs = analysis::read_log(file, ReadMode::All, vec![]);
     println!("got logs:");
     logs.iter().for_each(|parsed| println!("  {:?}", parsed));
+
+    Ok(())
 }
